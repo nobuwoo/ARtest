@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>ラック認識ARガイド（Step1）</title>
+<style>
+  :root{
+    --scan:#37E6C4;
+    --tally:#FF3B30;
+    --panel:#12181C;
+    --text:#EAF6F3;
+    --muted:#7C9490;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden;
+    font-family:-apple-system,'Hiragino Sans',sans-serif;}
+  #app{position:relative;width:100vw;height:100vh;}
+  video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;}
+  canvas#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+
+  /* 上部ステータスバー */
+  #status{
+    position:absolute; top:0; left:0; right:0;
+    padding: calc(env(safe-area-inset-top,0px) + 12px) 16px 12px;
+    background:linear-gradient(to bottom, rgba(0,0,0,.65), transparent);
+    color:var(--text); font-family:ui-monospace,'SF Mono',monospace;
+    font-size:13px; letter-spacing:.03em; z-index:5;
+    display:flex; align-items:center; gap:8px;
+  }
+  #status .dot{width:8px;height:8px;border-radius:50%;background:var(--scan);
+    box-shadow:0 0 8px var(--scan); animation:pulse 1.4s infinite;}
+  #status.matched .dot{background:var(--tally); box-shadow:0 0 10px var(--tally);}
+  @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
+
+  /* 認識結果バナー */
+  #banner{
+    position:absolute; left:16px; right:16px; top:64px;
+    background:var(--panel); border:1px solid rgba(55,230,196,.35);
+    border-radius:10px; padding:14px 16px; color:var(--text);
+    display:none; z-index:6;
+  }
+  #banner.show{display:block;}
+  #banner .rack{font-family:ui-monospace,'SF Mono',monospace; color:var(--scan); font-size:12px; letter-spacing:.05em;}
+  #banner .name{font-size:18px; font-weight:600; margin:4px 0 10px;}
+  #banner .btns{display:flex; gap:8px;}
+  #banner button{
+    flex:1; padding:10px; border:none; border-radius:8px;
+    background:#1C262B; color:var(--text); font-size:14px; font-weight:600;
+  }
+  #banner button:active{background:#26343A;}
+
+  /* 詳細シート */
+  #sheet{
+    position:absolute; left:0; right:0; bottom:0;
+    background:var(--panel); border-radius:16px 16px 0 0;
+    padding:20px 20px calc(env(safe-area-inset-bottom,0px) + 20px);
+    color:var(--text); transform:translateY(100%);
+    transition:transform .25s ease; z-index:10; max-height:60vh; overflow-y:auto;
+  }
+  #sheet.show{transform:translateY(0);}
+  #sheet h2{margin:0 0 4px; font-size:20px;}
+  #sheet .label{color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.05em; margin-bottom:12px;}
+  #sheet p{line-height:1.7; font-size:15px; white-space:pre-wrap;}
+  #sheet .close{
+    position:absolute; top:12px; right:16px; width:32px;height:32px;
+    border-radius:50%; border:none; background:#1C262B; color:var(--text); font-size:16px;
+  }
+
+  /* スキャン範囲を示すガイド枠（撮影の目安） */
+  .corner{position:absolute; width:28px; height:28px; border-color:var(--scan); border-style:solid; opacity:.55;}
+  .tl{top:32%; left:15%; border-width:3px 0 0 3px;}
+  .tr{top:32%; right:15%; border-width:3px 3px 0 0;}
+  .bl{bottom:32%; left:15%; border-width:0 0 3px 3px;}
+  .br{bottom:32%; right:15%; border-width:0 3px 3px 0;}
+
+  #startOverlay{
+    position:absolute; inset:0; background:#000; color:var(--text);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:16px; z-index:20; text-align:center; padding:24px;
+  }
+  #startOverlay button{
+    padding:14px 28px; border:none; border-radius:10px; background:var(--scan);
+    color:#04211B; font-size:16px; font-weight:700;
+  }
+  #startOverlay p{color:var(--muted); font-size:13px; max-width:280px; line-height:1.6;}
+</style>
+</head>
+<body>
+<div id="app">
+  <video id="camera" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+
+  <div class="corner tl"></div><div class="corner tr"></div>
+  <div class="corner bl"></div><div class="corner br"></div>
+
+  <div id="status"><span class="dot"></span><span id="statusText">ラック番号を探しています…</span></div>
+
+  <div id="banner">
+    <div class="rack" id="bannerRack">A101架</div>
+    <div class="name" id="bannerName">機材名</div>
+    <div class="btns">
+      <button id="btnOverview">概要</button>
+      <button id="btnUsage">使い方</button>
+    </div>
+  </div>
+
+  <div id="sheet">
+    <button class="close" id="sheetClose">×</button>
+    <div class="label" id="sheetLabel">概要</div>
+    <h2 id="sheetTitle">機材名</h2>
+    <p id="sheetBody"></p>
+  </div>
+
+  <div id="startOverlay">
+    <h1 style="font-size:20px;margin:0;">ラック認識ARガイド（Step1）</h1>
+    <p>カメラでラック番号（例：A101架）を映すと、機材情報を表示します。まずはカメラへのアクセスを許可してください。</p>
+    <button id="startBtn">カメラを起動</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+/* ============================================================
+   ここを書き換えれば、あなたの職場のラック情報に対応できます。
+   キーはラック番号から英字と数字だけを取り出したもの（例："A101"）。
+============================================================ */
+const equipmentDB = {
+  "A101": {
+    name: "映像切替スイッチャー",
+    overview: "スタジオAのメイン映像切替を行うスイッチャーです。カメラ、VTR、CG合成などの映像ソースをここで選択・切り替えします。",
+    usage: "1. 電源はラック下部の主幹ブレーカーで管理されています。\n2. 切替は正面のクロスポイントボタンで行います。\n3. トラブル時は保守シールのQRから手順書を参照してください。"
+  },
+  "G109": {
+    name: "音声ミキサー",
+    overview: "スタジオBの音声卓です。マイク、VTR音声、BGMなどの音声ソースをミックスして送出します。",
+    usage: "1. フェーダーはチャンネルごとに独立しています。\n2. PFLボタンでモニター確認ができます。\n3. 終業時は必ずミュートを確認してから電源を落としてください。"
+  }
+};
+/* ============================================================ */
+
+const video = document.getElementById('camera');
+const overlay = document.getElementById('overlay');
+const statusEl = document.getElementById('status');
+const statusText = document.getElementById('statusText');
+const banner = document.getElementById('banner');
+const bannerRack = document.getElementById('bannerRack');
+const bannerName = document.getElementById('bannerName');
+const sheet = document.getElementById('sheet');
+const sheetLabel = document.getElementById('sheetLabel');
+const sheetTitle = document.getElementById('sheetTitle');
+const sheetBody = document.getElementById('sheetBody');
+const startOverlay = document.getElementById('startOverlay');
+const startBtn = document.getElementById('startBtn');
+
+let worker = null;
+let scanning = false;
+let currentRackKey = null;
+
+// ラック番号のパターン（例: A101架, G109架）→ 英字1文字 + 数字2〜4桁 + "架"
+const RACK_PATTERN = /([A-Za-z])\s*[-]?\s*(\d{2,4})\s*架/;
+
+// 中央のガイド枠に合わせて切り出す範囲（縦は狭め＝ラック番号が書かれた帯を想定）
+const CROP_RATIO_W = 0.7;
+const CROP_RATIO_H = 0.36;
+
+function normalizeRackKey(letter, number) {
+  return letter.toUpperCase() + number;
+}
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    resizeOverlay();
+    startOverlay.style.display = 'none';
+  } catch (err) {
+    statusText.textContent = 'カメラを起動できませんでした: ' + err.message;
+    console.error(err);
+  }
+}
+
+function resizeOverlay() {
+  overlay.width = video.videoWidth || window.innerWidth;
+  overlay.height = video.videoHeight || window.innerHeight;
+}
+
+async function initOcr() {
+  statusText.textContent = 'OCRエンジンを準備中…';
+  worker = await Tesseract.createWorker('eng');
+  // ラック番号のような英数字だけを読ませたい場合は下の1行を有効化すると精度が上がりやすいです
+  // await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789架-' });
+  statusText.textContent = 'ラック番号を探しています…';
+  scanning = true;
+  scanLoop();
+}
+
+function captureFrame() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sw = vw * CROP_RATIO_W, sh = vh * CROP_RATIO_H;
+  const sx = (vw - sw) / 2, sy = (vh - sh) / 2;
+  const c = document.createElement('canvas');
+  c.width = sw; c.height = sh;
+  c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+  return c;
+}
+
+async function scanLoop() {
+  if (!scanning) return;
+  try {
+    const frame = captureFrame();
+    const { data } = await worker.recognize(frame);
+    const text = (data.text || '').replace(/\s+/g, ' ');
+    const match = text.match(RACK_PATTERN);
+    if (match) {
+      const key = normalizeRackKey(match[1], match[2]);
+      const label = match[1].toUpperCase() + match[2] + '架';
+      handleMatch(key, label);
+    } else if (!banner.classList.contains('show')) {
+      statusText.textContent = 'ラック番号を探しています…';
+      statusEl.classList.remove('matched');
+    }
+  } catch (e) {
+    console.error('OCRエラー:', e);
+  }
+  setTimeout(scanLoop, 1800); // 約1.8秒ごとに再スキャン（重ければ数値を大きくしてください）
+}
+
+function handleMatch(key, displayLabel) {
+  const info = equipmentDB[key];
+  statusEl.classList.add('matched');
+  if (!info) {
+    statusText.textContent = displayLabel + ' を認識（未登録のラックです）';
+    banner.classList.remove('show');
+    currentRackKey = null;
+    return;
+  }
+  statusText.textContent = displayLabel + ' を認識しました';
+  currentRackKey = key;
+  bannerRack.textContent = displayLabel;
+  bannerName.textContent = info.name;
+  banner.classList.add('show');
+}
+
+document.getElementById('btnOverview').addEventListener('click', () => openSheet('概要'));
+document.getElementById('btnUsage').addEventListener('click', () => openSheet('使い方'));
+document.getElementById('sheetClose').addEventListener('click', () => sheet.classList.remove('show'));
+
+function openSheet(kind) {
+  if (!currentRackKey) return;
+  const info = equipmentDB[currentRackKey];
+  sheetLabel.textContent = kind;
+  sheetTitle.textContent = info.name;
+  sheetBody.textContent = kind === '概要' ? info.overview : info.usage;
+  sheet.classList.add('show');
+}
+
+window.addEventListener('resize', resizeOverlay);
+
+startBtn.addEventListener('click', async () => {
+  await startCamera();
+  await initOcr();
+});
+</script>
+</body>
+</html>
