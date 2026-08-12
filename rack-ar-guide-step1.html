@@ -19,7 +19,6 @@
   video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;}
   canvas#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
 
-  /* 上部ステータスバー */
   #status{
     position:absolute; top:0; left:0; right:0;
     padding: calc(env(safe-area-inset-top,0px) + 12px) 16px 12px;
@@ -33,7 +32,6 @@
   #status.matched .dot{background:var(--tally); box-shadow:0 0 10px var(--tally);}
   @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
 
-  /* 認識結果バナー */
   #banner{
     position:absolute; left:16px; right:16px; top:64px;
     background:var(--panel); border:1px solid rgba(55,230,196,.35);
@@ -50,7 +48,6 @@
   }
   #banner button:active{background:#26343A;}
 
-  /* 詳細シート */
   #sheet{
     position:absolute; left:0; right:0; bottom:0;
     background:var(--panel); border-radius:16px 16px 0 0;
@@ -67,12 +64,19 @@
     border-radius:50%; border:none; background:#1C262B; color:var(--text); font-size:16px;
   }
 
-  /* スキャン範囲を示すガイド枠（撮影の目安） */
   .corner{position:absolute; width:28px; height:28px; border-color:var(--scan); border-style:solid; opacity:.55;}
   .tl{top:32%; left:15%; border-width:3px 0 0 3px;}
   .tr{top:32%; right:15%; border-width:3px 3px 0 0;}
   .bl{bottom:32%; left:15%; border-width:0 0 3px 3px;}
   .br{bottom:32%; right:15%; border-width:0 3px 3px 0;}
+
+  #debug{
+    position:absolute; left:12px; right:12px; bottom:12px; z-index:6;
+    background:rgba(0,0,0,.6); color:#8FE3D3;
+    font-family:ui-monospace,'SF Mono',monospace; font-size:11px; line-height:1.5;
+    padding:8px 10px; border-radius:8px; max-height:64px; overflow:hidden;
+    pointer-events:none; word-break:break-all;
+  }
 
   #startOverlay{
     position:absolute; inset:0; background:#000; color:var(--text);
@@ -112,19 +116,17 @@
     <p id="sheetBody"></p>
   </div>
 
+  <div id="debug">起動待機中…</div>
+
   <div id="startOverlay">
-    <h1 style="font-size:20px;margin:0;">ラック認識ARガイド（Step1）</h1>
-    <p>カメラでラック番号（例：A101架）を映すと、機材情報を表示します。まずはカメラへのアクセスを許可してください。</p>
+    <h1 style="font-size:20px;margin:0;">ラック認識ARガイド（Step1・デバッグ版）</h1>
+    <p>カメラでラック番号（例：A101架）を映すと、機材情報を表示します。画面下の緑の文字に、OCRが今読み取っているテキストがそのまま表示されます。</p>
     <button id="startBtn">カメラを起動</button>
   </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script>
-/* ============================================================
-   ここを書き換えれば、あなたの職場のラック情報に対応できます。
-   キーはラック番号から英字と数字だけを取り出したもの（例："A101"）。
-============================================================ */
 const equipmentDB = {
   "A101": {
     name: "映像切替スイッチャー",
@@ -137,7 +139,6 @@ const equipmentDB = {
     usage: "1. フェーダーはチャンネルごとに独立しています。\n2. PFLボタンでモニター確認ができます。\n3. 終業時は必ずミュートを確認してから電源を落としてください。"
   }
 };
-/* ============================================================ */
 
 const video = document.getElementById('camera');
 const overlay = document.getElementById('overlay');
@@ -152,15 +153,13 @@ const sheetTitle = document.getElementById('sheetTitle');
 const sheetBody = document.getElementById('sheetBody');
 const startOverlay = document.getElementById('startOverlay');
 const startBtn = document.getElementById('startBtn');
+const debugEl = document.getElementById('debug');
 
 let worker = null;
 let scanning = false;
 let currentRackKey = null;
 
-// ラック番号のパターン（例: A101架, G109架）→ 英字1文字 + 数字2〜4桁 + "架"
 const RACK_PATTERN = /([A-Za-z])\s*[-]?\s*(\d{2,4})\s*架/;
-
-// 中央のガイド枠に合わせて切り出す範囲（縦は狭め＝ラック番号が書かれた帯を想定）
 const CROP_RATIO_W = 0.7;
 const CROP_RATIO_H = 0.36;
 
@@ -179,7 +178,8 @@ async function startCamera() {
     resizeOverlay();
     startOverlay.style.display = 'none';
   } catch (err) {
-    statusText.textContent = 'カメラを起動できませんでした: ' + err.message;
+    statusText.textContent = 'カメラを起動できませんでした';
+    debugEl.textContent = 'カメラエラー: ' + err.message;
     console.error(err);
   }
 }
@@ -191,10 +191,17 @@ function resizeOverlay() {
 
 async function initOcr() {
   statusText.textContent = 'OCRエンジンを準備中…';
-  worker = await Tesseract.createWorker('eng');
-  // ラック番号のような英数字だけを読ませたい場合は下の1行を有効化すると精度が上がりやすいです
-  // await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789架-' });
+  debugEl.textContent = 'Tesseract.jsを読み込み中…';
+  try {
+    worker = await Tesseract.createWorker('eng');
+  } catch (err) {
+    statusText.textContent = 'OCR初期化エラー';
+    debugEl.textContent = String(err && err.message ? err.message : err);
+    console.error(err);
+    return;
+  }
   statusText.textContent = 'ラック番号を探しています…';
+  debugEl.textContent = 'OCR準備完了。スキャン開始します。';
   scanning = true;
   scanLoop();
 }
@@ -214,7 +221,8 @@ async function scanLoop() {
   try {
     const frame = captureFrame();
     const { data } = await worker.recognize(frame);
-    const text = (data.text || '').replace(/\s+/g, ' ');
+    const text = (data.text || '').replace(/\s+/g, ' ').trim();
+    debugEl.textContent = '認識中のテキスト: ' + (text || '(何も読み取れていません)');
     const match = text.match(RACK_PATTERN);
     if (match) {
       const key = normalizeRackKey(match[1], match[2]);
@@ -225,9 +233,10 @@ async function scanLoop() {
       statusEl.classList.remove('matched');
     }
   } catch (e) {
+    debugEl.textContent = 'OCRエラー: ' + (e && e.message ? e.message : e);
     console.error('OCRエラー:', e);
   }
-  setTimeout(scanLoop, 1800); // 約1.8秒ごとに再スキャン（重ければ数値を大きくしてください）
+  setTimeout(scanLoop, 1800);
 }
 
 function handleMatch(key, displayLabel) {
